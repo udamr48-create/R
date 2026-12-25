@@ -1,0 +1,305 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+      - name: Bikin project
+        run: |
+          mkdir -p app/src/main/java/com/bluewet/booster
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.bluewet.booster'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.bluewet.booster'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '2.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application android:label="blue wet"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".Main" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".Widget" android:foregroundServiceType="specialUse">
+                      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="game overlay"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/bluewet/booster/Main.java <<'EOF'
+          package com.bluewet.booster;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.widget.*;
+          import java.util.*;
+
+          public class Main extends Activity {
+              static final int RED = Color.rgb(255, 31, 61);
+              final Handler handler = new Handler(Looper.getMainLooper());
+              LinearLayout games;
+              TextView stats;
+              SharedPreferences prefs;
+
+              static String stats(Context c) {
+                  ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+                  c.getSystemService(ActivityManager.class).getMemoryInfo(m);
+                  Intent b = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100
+                          / b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                  float temp = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                  return String.format(Locale.US, "Suhu baterai %.1f°C\nBaterai %d%%\nRAM kosong %.1f / %.1f GB",
+                          temp, level, m.availMem / 1073741824.0, m.totalMem / 1073741824.0);
+              }
+
+              final Runnable tick = new Runnable() {
+                  public void run() {
+                      stats.setText(stats(Main.this));
+                      handler.postDelayed(this, 1000);
+                  }
+              };
+
+              TextView text(LinearLayout p, String s, int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setPadding(0, 16, 0, 16);
+                  p.addView(t);
+                  return t;
+              }
+
+              Button button(LinearLayout p, String s, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(s);
+                  b.setOnClickListener(v -> action.run());
+                  p.addView(b);
+                  return b;
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("bw", MODE_PRIVATE);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(40, 40, 40, 40);
+                  text(root, "blue wet", 32, RED);
+                  stats = text(root, "", 18, Color.WHITE);
+
+                  String[] modes = {"Performa (terang 100%)", "Seimbang (60%)", "Hemat (30%)"};
+                  RadioGroup group = new RadioGroup(this);
+                  for (int i = 0; i < 3; i++) {
+                      RadioButton r = new RadioButton(this);
+                      r.setId(100 + i);
+                      r.setText(modes[i]);
+                      r.setTextColor(Color.WHITE);
+                      group.addView(r);
+                  }
+                  group.check(100 + prefs.getInt("mode", 1));
+                  group.setOnCheckedChangeListener((g, id) -> prefs.edit().putInt("mode", id - 100).apply());
+                  root.addView(group);
+
+                  android.widget.Switch dnd = new android.widget.Switch(this);
+                  dnd.setText("Bungkam notif & panggilan");
+                  dnd.setTextColor(Color.WHITE);
+                  dnd.setChecked(prefs.getBoolean("dnd", false));
+                  dnd.setOnCheckedChangeListener((v, on) -> {
+                      prefs.edit().putBoolean("dnd", on).apply();
+                      if (on && !getSystemService(NotificationManager.class).isNotificationPolicyAccessGranted())
+                          startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                  });
+                  root.addView(dnd);
+
+                  button(root, "Matikan widget / selesai main", () -> stopService(new Intent(this, Widget.class)));
+                  button(root, "+ Tambah game manual", this::pick);
+                  games = new LinearLayout(this);
+                  games.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(games);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(Color.rgb(7, 3, 4));
+                  scroll.addView(root);
+                  setContentView(scroll);
+              }
+
+              List<ResolveInfo> apps() {
+                  Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  return getPackageManager().queryIntentActivities(i, 0);
+              }
+
+              void list() {
+                  games.removeAllViews();
+                  Set<String> manual = prefs.getStringSet("manual", new HashSet<>());
+                  for (ResolveInfo r : apps()) {
+                      ApplicationInfo a = r.activityInfo.applicationInfo;
+                      boolean game = a.category == ApplicationInfo.CATEGORY_GAME
+                              || (a.flags & ApplicationInfo.FLAG_IS_GAME) != 0;
+                      if (game || manual.contains(a.packageName))
+                          button(games, "LAUNCH  " + r.loadLabel(getPackageManager()), () -> launch(a.packageName));
+                  }
+              }
+
+              void pick() {
+                  List<ResolveInfo> all = apps();
+                  String[] names = new String[all.size()];
+                  for (int i = 0; i < names.length; i++)
+                      names[i] = all.get(i).loadLabel(getPackageManager()).toString();
+                  new AlertDialog.Builder(this).setItems(names, (d, i) -> {
+                      Set<String> s = new HashSet<>(prefs.getStringSet("manual", new HashSet<>()));
+                      s.add(all.get(i).activityInfo.packageName);
+                      prefs.edit().putStringSet("manual", s).apply();
+                      list();
+                  }).show();
+              }
+
+              void launch(String pkg) {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Izinin dulu tampil di atas aplikasi lain", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  startForegroundService(new Intent(this, Widget.class));
+                  Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+                  if (i != null) startActivity(i);
+              }
+
+              @Override protected void onResume() { super.onResume(); list(); handler.post(tick); }
+              @Override protected void onPause() { super.onPause(); handler.removeCallbacks(tick); }
+          }
+          EOF
+
+          cat > app/src/main/java/com/bluewet/booster/Widget.java <<'EOF'
+          package com.bluewet.booster;
+
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.TextView;
+
+          public class Widget extends Service {
+              final Handler handler = new Handler(Looper.getMainLooper());
+              TextView view;
+              WindowManager.LayoutParams lp;
+              Integer oldFilter;
+
+              final Runnable tick = new Runnable() {
+                  public void run() {
+                      view.setText(Main.stats(Widget.this));
+                      handler.postDelayed(this, 2000);
+                  }
+              };
+
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int id) {
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel("w", "Widget", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, new Notification.Builder(this, "w")
+                          .setSmallIcon(android.R.drawable.ic_media_play)
+                          .setContentTitle("blue wet aktif").build());
+
+                  SharedPreferences p = getSharedPreferences("bw", MODE_PRIVATE);
+                  if (p.getBoolean("dnd", false) && nm.isNotificationPolicyAccessGranted() && oldFilter == null) {
+                      oldFilter = nm.getCurrentInterruptionFilter();
+                      nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALARMS);
+                  }
+
+                  WindowManager wm = getSystemService(WindowManager.class);
+                  if (view == null) {
+                      view = new TextView(this);
+                      view.setTextColor(Color.WHITE);
+                      view.setTextSize(11);
+                      view.setBackgroundColor(Color.argb(180, 60, 5, 15));
+                      view.setPadding(16, 10, 16, 10);
+                      lp = new WindowManager.LayoutParams(-2, -2,
+                              WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                      lp.gravity = Gravity.TOP | Gravity.LEFT;
+                      lp.y = 100;
+                      view.setOnTouchListener(new View.OnTouchListener() {
+                          float dx, dy;
+                          public boolean onTouch(View v, MotionEvent e) {
+                              if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                                  dx = e.getRawX() - lp.x;
+                                  dy = e.getRawY() - lp.y;
+                              } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                                  lp.x = (int) (e.getRawX() - dx);
+                                  lp.y = (int) (e.getRawY() - dy);
+                                  wm.updateViewLayout(view, lp);
+                              }
+                              return true;
+                          }
+                      });
+                      wm.addView(view, lp);
+                      handler.post(tick);
+                  }
+                  lp.screenBrightness = new float[]{1f, .6f, .3f}[p.getInt("mode", 1)];
+                  wm.updateViewLayout(view, lp);
+                  return START_NOT_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  handler.removeCallbacks(tick);
+                  if (view != null) getSystemService(WindowManager.class).removeView(view);
+                  if (oldFilter != null)
+                      getSystemService(NotificationManager.class).setInterruptionFilter(oldFilter);
+              }
+          }
+          EOF
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blue-wet-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
